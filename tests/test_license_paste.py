@@ -20,8 +20,10 @@ import zlib
 if os.name == 'posix':
     import pty
 
-SOURCE = Path(__file__).resolve().parent
-REPO_STORE_ROOT = SOURCE.parents[1]
+ROOT = Path(__file__).resolve().parents[1]
+SRC = ROOT / 'src'
+VENDOR = ROOT / 'vendor'
+REPO_STORE_ROOT = ROOT.parents[1] if len(ROOT.parents) > 1 else ROOT
 
 ST3_EPOCH = 1700000000
 PRODUCTS = ('pangulu', 'linglongamg', 'xianzhikrylov')
@@ -228,8 +230,14 @@ class LicensePasteTests(unittest.TestCase):
             cls.binary = Path(env_bin)
         else:
             cls.binary = cls.root / 'stcli'
+            zstd_o = cls.root / 'zstd.o'
             subprocess.run(
-                ['cc', '-Wall', '-Wextra', '-Werror', '-O2', str(SOURCE / 'gpu_id.c'), '-ldl', '-o', str(cls.binary)],
+                ['cc', '-O2', '-g0', '-DZSTD_DISABLE_ASM', '-DZSTD_MULTITHREAD=0',
+                 '-DZSTD_LEGACY_SUPPORT=0', '-w', '-c', str(VENDOR / 'zstd.c'), '-o', str(zstd_o)],
+                check=True,
+            )
+            subprocess.run(
+                ['cc', '-Wall', '-Wextra', '-Werror', '-O2', str(SRC / 'gpu_id.c'), str(zstd_o), '-ldl', '-o', str(cls.binary)],
                 check=True,
             )
 

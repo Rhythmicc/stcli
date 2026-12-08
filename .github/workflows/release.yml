@@ -26,22 +26,34 @@ jobs:
       - name: Build release binaries
         run: |
           zig version
-          bash build.sh
-          file stcli-*
+          STCLI_OUT_DIR="$PWD/dist" bash scripts/build.sh
+          file dist/stcli-*
 
-      - name: Package clean source tarball & SHA256SUMS
+      - name: Package clean source tarball, manifest.json & SHA256SUMS
         shell: bash
         run: |
-          mkdir -p dist
-          VER=$(sed -n 's/^#define VERSION "\([^"]*\)"/\1/p' gpu_id.c | head -n1)
+          VER=$(sed -n 's/^#define VERSION "\([^"]*\)"/\1/p' src/gpu_id.c | head -n1)
           STAGE=$(mktemp -d)
           SRC_DIR="$STAGE/stcli-$VER"
           mkdir -p "$SRC_DIR"
-          cp LICENSE README.md build.sh build-sycl.sh gpu_id.c gpu_id_backend.h gpu_id_vendor.h gpu_id_license.h gpu_id_license_code.h gpu_id_sycl.cpp driver_fixture.c exit_fixture.c test_helper.py test_license_apply.py test_license_paste.py validate_hardware.py validate_sycl_sdk.py "$SRC_DIR/"
+          cp LICENSE README.md "$SRC_DIR/"
+          cp -R scripts src vendor tests "$SRC_DIR/"
+          find "$SRC_DIR" -name '__pycache__' -type d -exec rm -rf {} +
+          find "$SRC_DIR" \( -name '*.pyc' -o -name '*.o' \) -delete
           tar --sort=name --owner=0 --group=0 --numeric-owner -czf "dist/stcli-source-${VER}.tar.gz" -C "$STAGE" "stcli-$VER"
-          cp stcli-linux-* stcli-windows-x86_64.exe dist/
           cp README.md dist/README.txt
-          (cd dist && sha256sum stcli-linux-* stcli-windows-x86_64.exe "stcli-source-${VER}.tar.gz" README.txt > SHA256SUMS)
+          TAG_ARG=""
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG_ARG="${GITHUB_REF_NAME}"
+          else
+            TAG_ARG="v${VER}"
+          fi
+          python3 scripts/generate_manifest.py \
+            --dist-dir dist \
+            --src-file src/gpu_id.c \
+            --repo "${GITHUB_REPOSITORY}" \
+            --tag "${TAG_ARG}" \
+            --commit "${GITHUB_SHA}"
           (cd dist && sha256sum -c SHA256SUMS)
 
       - uses: actions/upload-artifact@v4
@@ -59,13 +71,16 @@ jobs:
         with:
           name: stcli-dist
           path: dist
-      - name: Run helper, apply, and paste test suites
+      - name: Run helper, apply, paste, and bench test suites
         run: |
           chmod +x dist/stcli-linux-x86_64
           ./dist/stcli-linux-x86_64 --version
-          STCLI_BINARY="${PWD}/dist/stcli-linux-x86_64" python3 test_helper.py
-          STCLI_BINARY="${PWD}/dist/stcli-linux-x86_64" python3 test_license_apply.py
-          STCLI_BINARY="${PWD}/dist/stcli-linux-x86_64" python3 test_license_paste.py
+          STCLI_BINARY="${PWD}/dist/stcli-linux-x86_64" python3 tests/test_helper.py
+          STCLI_BINARY="${PWD}/dist/stcli-linux-x86_64" python3 tests/test_license_apply.py
+          STCLI_BINARY="${PWD}/dist/stcli-linux-x86_64" python3 tests/test_license_paste.py
+          python3 -m venv /tmp/testvenv
+          /tmp/testvenv/bin/pip install --quiet cryptography zstandard
+          STCLI_BINARY="${PWD}/dist/stcli-linux-x86_64" /tmp/testvenv/bin/python tests/test_bench_pack.py
 
   test-linux-arm64:
     name: Native test (Linux ARM64)
@@ -77,13 +92,16 @@ jobs:
         with:
           name: stcli-dist
           path: dist
-      - name: Run helper, apply, and paste test suites on native ARM64
+      - name: Run helper, apply, paste, and bench test suites on native ARM64
         run: |
           chmod +x dist/stcli-linux-aarch64
           ./dist/stcli-linux-aarch64 --version
-          STCLI_BINARY="${PWD}/dist/stcli-linux-aarch64" python3 test_helper.py
-          STCLI_BINARY="${PWD}/dist/stcli-linux-aarch64" python3 test_license_apply.py
-          STCLI_BINARY="${PWD}/dist/stcli-linux-aarch64" python3 test_license_paste.py
+          STCLI_BINARY="${PWD}/dist/stcli-linux-aarch64" python3 tests/test_helper.py
+          STCLI_BINARY="${PWD}/dist/stcli-linux-aarch64" python3 tests/test_license_apply.py
+          STCLI_BINARY="${PWD}/dist/stcli-linux-aarch64" python3 tests/test_license_paste.py
+          python3 -m venv /tmp/testvenv
+          /tmp/testvenv/bin/pip install --quiet cryptography zstandard
+          STCLI_BINARY="${PWD}/dist/stcli-linux-aarch64" /tmp/testvenv/bin/python tests/test_bench_pack.py
 
   test-linux-cross-elf:
     name: ELF & QEMU verify (${{ matrix.arch }})
@@ -139,8 +157,8 @@ jobs:
           WRAP=$(mktemp)
           printf '#!/bin/sh\nexec %s "%s" "$@"\n' "${{ matrix.qemu_cmd }}" "$BIN" > "$WRAP"
           chmod +x "$WRAP"
-          STCLI_BINARY="$WRAP" python3 test_license_apply.py
-          STCLI_BINARY="$WRAP" python3 test_license_paste.py
+          STCLI_BINARY="$WRAP" python3 tests/test_license_apply.py
+          STCLI_BINARY="$WRAP" python3 tests/test_license_paste.py
 
   test-windows-x64:
     name: Native test (Windows x64)
@@ -159,8 +177,8 @@ jobs:
           & $bin --version
           & $bin --help
           $env:STCLI_BINARY = $bin
-          python test_license_apply.py
-          python test_license_paste.py
+          python tests/test_license_apply.py
+          python tests/test_license_paste.py
 
   release:
     name: Publish GitHub Release
@@ -168,12 +186,17 @@ jobs:
     needs: [build, test-linux-x86_64, test-linux-arm64, test-linux-cross-elf, test-windows-x64]
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
         with:
           name: stcli-dist
           path: dist
+      - uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: 'dist/*'
       - uses: softprops/action-gh-release@v2
         with:
           files: dist/*

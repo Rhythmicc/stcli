@@ -7,11 +7,14 @@ import tempfile
 import unittest
 import zlib
 
-SOURCE = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[1]
+SRC = ROOT / 'src'
+VENDOR = ROOT / 'vendor'
+FIXTURES = ROOT / 'tests' / 'fixtures'
 BINARY = Path(
     os.environ.get('STCLI_BINARY')
     or os.environ.get('GPU_ID_BINARY')
-    or (SOURCE.parents[1] / 'artifacts/stcli/stcli-linux-x86_64')
+    or (ROOT / 'dist/stcli-linux-x86_64')
 )
 CROCKFORD_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'
 VENDORS = {
@@ -65,8 +68,14 @@ class HelperTest(unittest.TestCase):
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
         cls.root = Path(cls.tmp.name)
+        cls.zstd_obj = cls.root / 'zstd.o'
+        subprocess.run(
+            ['gcc', '-O2', '-g0', '-DZSTD_DISABLE_ASM', '-DZSTD_MULTITHREAD=0',
+             '-DZSTD_LEGACY_SUPPORT=0', '-w', '-c', str(VENDOR / 'zstd.c'), '-o', str(cls.zstd_obj)],
+            check=True,
+        )
         lib = cls.root / 'libcuda.so.1'
-        subprocess.run(['gcc', '-shared', '-fPIC', '-Wall', '-Wextra', '-Werror', str(SOURCE / 'driver_fixture.c'), '-o', str(lib)], check=True)
+        subprocess.run(['gcc', '-shared', '-fPIC', '-Wall', '-Wextra', '-Werror', str(FIXTURES / 'driver_fixture.c'), '-o', str(lib)], check=True)
         for name in ['libnvidia-ml.so.1', 'libmusa.so.1', 'libamdhip64.so',
                      'libhcruntime.so', 'libOpenCL.so.1', 'libze_loader.so.1']:
             (cls.root / name).symlink_to(lib.name)
@@ -98,7 +107,7 @@ class HelperTest(unittest.TestCase):
     def test_driver_cleanup_after_report_is_safe_and_still_runs(self):
         dispatcher = self.root / 'late-cleanup-dispatcher.so'
         subprocess.run(['gcc', '-shared', '-fPIC', '-Wall', '-Wextra', '-Werror',
-                        str(SOURCE / 'exit_fixture.c'), '-o', str(dispatcher)], check=True)
+                        str(FIXTURES / 'exit_fixture.c'), '-o', str(dispatcher)], check=True)
         for backend in ['hip', 'auto']:
             marker = self.root / ('cleanup-' + backend)
             p = self.run_helper('--backend', backend,
@@ -145,7 +154,7 @@ class HelperTest(unittest.TestCase):
         subprocess.run(['gcc', '-O2', '-Wall', '-Wextra', '-Werror',
                         '-DGPU_ID_PCI_ROOT="' + str(empty_pci) + '"',
                         '-DGPU_ID_KFD_ROOT="' + str(empty_kfd) + '"',
-                        str(SOURCE / 'gpu_id.c'), '-ldl', '-o', str(binary)], check=True)
+                        str(SRC / 'gpu_id.c'), str(self.zstd_obj), '-ldl', '-o', str(binary)], check=True)
         for setting in [{'FIXTURE_UUID_ERROR': '1'}, {'FIXTURE_ZERO_UUID': '1'}, {'FIXTURE_HIP_PLACEHOLDER_UUID': '1'}]:
             p = self.run_helper('--backend', 'hip', _binary=binary, **setting)
             self.assertEqual(p.returncode, 1)
@@ -173,7 +182,7 @@ class HelperTest(unittest.TestCase):
                         '-DGPU_ID_PCI_ROOT="' + str(pci) + '"',
                         '-DGPU_ID_KFD_ROOT="' + str(kfd) + '"',
                         '-DGPU_ID_KFD_DEV="' + str(kfd_dev) + '"',
-                        str(SOURCE / 'gpu_id.c'), '-ldl', '-o', str(binary)], check=True)
+                        str(SRC / 'gpu_id.c'), str(self.zstd_obj), '-ldl', '-o', str(binary)], check=True)
         # 1) ROCm 7.2.1 path via hipDeviceGetUuid (ASCII hex bytes).
         p = self.run_helper('--backend', 'hip', _binary=binary, FIXTURE_COUNT='1',
                             FIXTURE_NAME='Radeon Vega Frontier Edition', FIXTURE_PCI='0000:03:00.0',
@@ -187,7 +196,7 @@ class HelperTest(unittest.TestCase):
         hip_lib_dir = rocm452 / 'hip' / 'lib'
         hip_lib_dir.mkdir(parents=True, exist_ok=True)
         subprocess.run(['gcc', '-shared', '-fPIC', '-Wall', '-Wextra', '-Werror', '-DFIXTURE_OMIT_HIP_UUID',
-                        str(SOURCE / 'driver_fixture.c'), '-o', str(hip_lib_dir / 'libamdhip64.so.4')], check=True)
+                        str(FIXTURES / 'driver_fixture.c'), '-o', str(hip_lib_dir / 'libamdhip64.so.4')], check=True)
         base = {k: v for k, v in os.environ.items() if not k.startswith('FIXTURE_') and k not in ('LD_LIBRARY_PATH', 'ROCM_PATH', 'HIP_PATH')}
         p = subprocess.run([str(binary), '--backend', 'hip'],
                            env={**base, 'ROCM_PATH': str(rocm452), 'FIXTURE_COUNT': '1',
@@ -228,7 +237,7 @@ class HelperTest(unittest.TestCase):
         subprocess.run(['gcc', '-O2', '-Wall', '-Wextra', '-Werror',
                         '-DGPU_ID_PCI_ROOT="' + str(pci) + '"',
                         '-DGPU_ID_KFD_DEV="' + str(missing_kfd) + '"',
-                        str(SOURCE / 'gpu_id.c'), '-ldl', '-o', str(binary)], check=True)
+                        str(SRC / 'gpu_id.c'), str(self.zstd_obj), '-ldl', '-o', str(binary)], check=True)
         empty_lib = self.root / 'empty-lib'
         empty_lib.mkdir(exist_ok=True)
         base = {k: v for k, v in os.environ.items() if not k.startswith('FIXTURE_') and k not in ('LD_LIBRARY_PATH', 'ROCM_PATH', 'HIP_PATH')}
@@ -261,8 +270,8 @@ class HelperTest(unittest.TestCase):
         device.mkdir(exist_ok=True)
         binary = self.root / 'helper-with-test-sysfs'
         subprocess.run(['gcc', '-O2', '-Wall', '-Wextra', '-Werror',
-                        '-DGPU_ID_PCI_ROOT="' + str(pci) + '"', str(SOURCE / 'gpu_id.c'),
-                        '-ldl', '-o', str(binary)], check=True)
+                        '-DGPU_ID_PCI_ROOT="' + str(pci) + '"', str(SRC / 'gpu_id.c'),
+                        str(self.zstd_obj), '-ldl', '-o', str(binary)], check=True)
         for value, name, vendor in [
             ('0x1d94\n', 'Z100', 'hygon'),
             ('0x1002\n', 'Z100', 'amd'),
@@ -289,7 +298,7 @@ class HelperTest(unittest.TestCase):
         device.mkdir(parents=True, exist_ok=True)
         binary = self.root / 'helper-activity-metadata'
         subprocess.run(['gcc', '-O2', '-Wall', '-Wextra', '-Werror', '-DGPU_ID_PCI_ROOT="' + str(pci) + '"',
-                        str(SOURCE / 'gpu_id.c'), '-ldl', '-o', str(binary)], check=True)
+                        str(SRC / 'gpu_id.c'), str(self.zstd_obj), '-ldl', '-o', str(binary)], check=True)
         for key, value in [('vendor', '0x1d94'), ('device', '0xffff'), ('subsystem_vendor', '0x1d94'),
                            ('subsystem_device', '0xfffe'), ('mem_info_vram_total', str(64 * 1024 ** 3)),
                            ('product_number', '01-SYNTHETIC'), ('vbios_version', 'TEST-ONLY-VBIOS')]:
@@ -386,7 +395,7 @@ class HelperTest(unittest.TestCase):
     def test_version_and_help_brand(self):
         p = self.run_helper('--version')
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertEqual(p.stdout.strip(), '1.3.0')
+        self.assertEqual(p.stdout.strip(), '1.4.0')
         h = self.run_helper('--help')
         self.assertEqual(h.returncode, 0, h.stderr)
         self.assertIn('stcli', h.stdout)

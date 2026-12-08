@@ -1,8 +1,38 @@
-# stcli 1.3.0（解得科技命令行工具）
+# stcli 1.4.0（解得科技命令行工具）
 
-本源码包采用 MIT 许可证，仅许可此独立工具，不包括求解器 SDK、显卡驱动或第三方编译器。工具无网络功能、无签名私钥，不生成授权。不带参数直接运行 `stcli` 输出帮助信息并正常退出（`0`）；使用 `stcli gpu-id`（可选 `--backend`）向标准输出打印每张卡的两行纯文本设备信息与 4 位校验码（查询失败或底层环境未配置时仅向标准错误输出诊断信息）；同时支持通过 `apply` / `list` 子命令检验、安装、替换并查看商城签发的 `ST.` 紧凑授权码。
+本源码包主体采用 MIT 许可证（内嵌单文件压缩库 Zstandard v1.5.7 采用 BSD-3-Clause 许可证，见 `vendor/ZSTD_LICENSE`），仅许可此独立工具，不包括求解器 SDK、显卡驱动或第三方编译器。工具**完全离线、无网络功能、无签名或解密私钥，不生成授权**。不带参数直接运行 `stcli` 输出帮助信息并正常退出（`0`）；支持：
+
+- `stcli gpu-id`（可选 `--backend`）：输出每张卡的两行纯文本设备信息与 4 位校验码；
+- `stcli apply` / `stcli list`：检验、安装、替换并查看商城签发的 `ST.` 紧凑授权码；
+- `stcli bench inspect` / `stcli bench pack`：离线校验 1–32 个稀疏矩阵（`.mtx` / `.csr` / `.bin`）及右端项，并以流式 Zstandard + X25519/HKDF-SHA256/AES-256-GCM（`STBENCH2`，峰值内存 < 16 MiB）加密打包为 `.stbench` 文件供网页端断点续传。
 
 > 注：自 `1.2.0` 起，原设备标识工具 `solved-tech-gpu-id` 正式更名为 **`stcli`**。
+
+## 目录结构
+
+```text
+stcli/
+├── src/        # 核心 C 源码（GPU 标识、ST. 授权码编解码、STBENCH2 加密打包）
+├── vendor/     # 内嵌单文件 Zstandard v1.5.7（BSD-3-Clause）
+├── scripts/    # Zig 跨平台构建、Release manifest 生成与硬件验证脚本
+└── tests/      # 模拟驱动、授权安装/粘贴与 STBENCH2 加密打包测试套件
+```
+
+## 多矩阵上传前处理（1.4.0 新增）
+
+```sh
+# 体检单个或多个矩阵（支持 matrix:rhs 显式配对）
+./stcli-linux-x86_64 bench inspect -m case1.mtx -m case2.mtx:case2_rhs.mtx
+
+# 批量扫描目录（自动按字典序配对 <name>_rhs.mtx / <name>_b.mtx / <name>.rhs / <name>.vec）
+./stcli-linux-x86_64 bench inspect --dir ./my_cases
+
+# 校验并流式压缩加密生成 STBENCH2 密文包（使用内置默认公钥，无需提供公钥文件）
+./stcli-linux-x86_64 bench pack --dir ./my_cases -o my_cases.stbench
+./stcli-linux-x86_64 bench pack -m a.mtx -m b.mtx:b_rhs.mtx -o bundle.stbench
+```
+
+默认对每个 `.mtx` / 右端项逐行流式校验（拦截越界行列号、0-based 索引、`NaN`/`Inf`、斜对称对角元、实际非零元与声明 `nnz` 不一致、右端项行数不匹配），并原样保留原始文件字节不做改写。对已验证的超大文件可加 `--quick` 仅校验头与维度，加 `--no-auto-rhs` 关闭目录自动配对，加 `--json` 输出机器可读摘要。生成 `.stbench` 后可在商城评测任务页拖拽分片断点续传。
 
 ## 设备标识输出格式
 
@@ -47,8 +77,9 @@ CUDA/MUSA/HIP/HCR/Level Zero/OpenCL SDK 头文件，运行通过动态加载系�
 查询设备。
 
 ```sh
+cc -O2 -g0 -DZSTD_DISABLE_ASM -DZSTD_MULTITHREAD=0 -DZSTD_LEGACY_SUPPORT=0 -w -c vendor/zstd.c -o zstd.o
 cc -O2 -Wall -Wextra -Werror -fstack-protector-strong -D_FORTIFY_SOURCE=2 \
-  -Wl,-z,relro,-z,now gpu_id.c -ldl -o stcli
+  -Wl,-z,relro,-z,now src/gpu_id.c zstd.o -ldl -o stcli
 ./stcli gpu-id
 ```
 
@@ -67,7 +98,7 @@ srun --immediate=5 -p a100 -N1 -n1 --mem=128M -t 00:01:00 \
 
 ## 跨平台构建
 
-`build.sh` 使用 Zig 交叉编译多个 Linux 指令集与 Windows 目标（所有 Linux 版本均通过运行时动态加载 `dlopen` 兼容全部 GPU 后端）：
+`scripts/build.sh` 使用 Zig 交叉编译多个 Linux 指令集与 Windows 目标（输出到 `dist/`，可通过 `STCLI_OUT_DIR` 覆盖；所有 Linux 版本均通过运行时动态加载 `dlopen` 兼容全部 GPU 后端）：
 
 - `stcli-linux-x86_64`：`x86_64-linux-gnu.2.17`（glibc 2.17+）
 - `stcli-linux-aarch64`：`aarch64-linux-gnu.2.17`（glibc 2.17+，通用 ARM64）
@@ -75,7 +106,7 @@ srun --immediate=5 -p a100 -N1 -n1 --mem=128M -t 00:01:00 \
 - `stcli-linux-riscv64`：`riscv64-linux-gnu.2.27`（glibc 2.27+）
 - `stcli-windows-x86_64.exe`：`x86_64-windows-gnu`（NVIDIA，尚待 Windows 实机验证）
 
-安装 Zig 后确保其在 `PATH` 中，或设置 `STCLI_ZIG`（兼容 `GPU_ID_ZIG`）为可执行文件路径，再运行 `bash build.sh`。使用不同版本或源码改动的编译器会改变构建产物哈希。
+安装 Zig 后确保其在 `PATH` 中，或设置 `STCLI_ZIG`（兼容 `GPU_ID_ZIG`）为可执行文件路径，再运行 `bash scripts/build.sh`。使用不同版本或源码改动的编译器会改变构建产物哈希。
 
 ## Intel 与砺算
 
@@ -89,7 +120,7 @@ UUID 全零时按查询失败处理。
 UUID 时，工具沿用 PanguLU OpenCL-lisuan 交付版的行为，输出全零 UUID 的
 `lisuan-00000000-00000000-00000000-00000000`。
 
-`build-sycl.sh` 与 `gpu_id_sycl.cpp` 是历史遗留的独立 SYCL 适配，仅供检查；
+`scripts/build-sycl.sh` 与 `src/gpu_id_sycl.cpp` 是历史遗留的独立 SYCL 适配，仅供检查；
 主工具的 Intel 路径不需要 oneAPI 头文件或 `icpx`。龙芯（OpenCL LACm）暂未加入。
 
 ## 输出与安全
@@ -103,9 +134,10 @@ NVIDIA 优先使用驱动读取的硬件串号，其他平台按当前 SDK 的 U
 仅在 Linux 的临时目录中运行，不能将模拟驱动装入系统驱动目录。需要 Python 3 和 GCC：
 
 ```sh
-STCLI_BINARY="$PWD/stcli" python3 test_helper.py
-STCLI_BINARY="$PWD/stcli" python3 test_license_apply.py
-STCLI_BINARY="$PWD/stcli" python3 test_license_paste.py
+STCLI_BINARY="$PWD/stcli" python3 tests/test_helper.py
+STCLI_BINARY="$PWD/stcli" python3 tests/test_license_apply.py
+STCLI_BINARY="$PWD/stcli" python3 tests/test_license_paste.py
+python3 tests/test_bench_pack.py
 ```
 
 模拟测试不替代目标硬件上的授权兼容性验证。源码包没有用户设备数据、内部逆向记录、签名密钥或管理权限。

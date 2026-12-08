@@ -33,8 +33,9 @@ static Lib library(const char *name) { return dlopen(name, RTLD_NOW | RTLD_LOCAL
  * Keep normal exit/TLS cleanup and output error handling; do not use _Exit. */
 static void close_lib(Lib lib) { (void)lib; }
 #endif
-#define VERSION "1.3.0"
+#define VERSION "1.4.0"
 #include "gpu_id_vendor.h"
+#include "stcli_bench.h"
 #define LIMIT 256
 /* S80 driver 5.1 writes a trailing NUL after its 16 UUID bytes.
  * Reserve scratch space without changing the 16-byte ID contract. */
@@ -798,12 +799,13 @@ static void usage(void) {
            "%sCommands%s\n"
            "  %sgpu-id%s   Collect GPU license IDs\n"
            "  %sapply%s    Install license code\n"
-           "  %slist%s     List installed licenses\n\n"
+           "  %slist%s     List installed licenses\n"
+           "  %sbench%s    Inspect and package matrices for benchmarking\n\n"
            "%sRun 'stcli <command> --help' for options.%s\n",
            b,r,d,VERSION,r,
            b,r,
            b,r,
-           cy,r,cy,r,cy,r,
+           cy,r,cy,r,cy,r,cy,r,
            d,r);
 }
 static void usage_gpu_id(void) {
@@ -832,6 +834,7 @@ int main(int argc,char **argv) {
     if(argc>=2 && !strcmp(argv[1],"help")) { usage(); return 0; }
     if(argc>=2 && !strcmp(argv[1],"apply")) return cmd_apply(argc-2,argv+2);
     if(argc>=2 && !strcmp(argv[1],"list")) return cmd_list(argc-2,argv+2);
+    if(argc>=2 && !strcmp(argv[1],"bench")) return cmd_bench(argc-2,argv+2);
     int is_gpu_id_sub=(argc>=2 && !strcmp(argv[1],"gpu-id"));
     int arg_start=is_gpu_id_sub?2:1;
     for(int i=arg_start;i<argc;i++) {

@@ -1,9 +1,9 @@
+dist/
+*.o
 __pycache__/
 *.pyc
-*.o
-*.pdb
-dist/
 stcli
 stcli-linux-*
-stcli-windows-*
+stcli-windows-*.exe
 stcli-source-*.tar.gz
+.DS_Store

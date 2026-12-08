@@ -16,11 +16,11 @@ import uuid
 import zipfile
 import zlib
 
-SOURCE = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[1]
 BINARY = Path(
     os.environ.get('STCLI_BINARY')
     or os.environ.get('GPU_ID_BINARY')
-    or (SOURCE.parents[1] / 'artifacts/stcli/stcli-linux-x86_64')
+    or (ROOT / 'dist/stcli-linux-x86_64')
 )
 
 PREFIX = {'pangulu': 'pgl-', 'linglongamg': 'lla-', 'xianzhikrylov': 'xzk-'}
@@ -306,7 +306,7 @@ class LicenseApplyTests(unittest.TestCase):
             self.assertEqual(p0.returncode, 0, p0.stderr)
             j0 = json.loads(p0.stdout)
             self.assertEqual(j0['schema'], 'solved-tech.licenses.v1')
-            self.assertEqual(j0['tool_version'], '1.3.0')
+            self.assertEqual(j0['tool_version'], '1.4.0')
             self.assertEqual(j0['licenses'], [])
 
             p0_txt = self.run_cli('list', home=home)
