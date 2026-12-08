@@ -1,4 +1,4 @@
-# stcli 1.4.0（解得科技命令行工具）
+# stcli 1.4.1（解得科技命令行工具）
 
 本源码包主体采用 MIT 许可证（内嵌单文件压缩库 Zstandard v1.5.7 采用 BSD-3-Clause 许可证，见 `vendor/ZSTD_LICENSE`），仅许可此独立工具，不包括求解器 SDK、显卡驱动或第三方编译器。工具**完全离线、无网络功能、无签名或解密私钥，不生成授权**。不带参数直接运行 `stcli` 输出帮助信息并正常退出（`0`）；支持：
 
@@ -164,6 +164,10 @@ JSON 是用户本机上报的设备信息，不是远程硬件防伪证明。未
 ## 1.1.7：Linux 驱动生命周期修复
 
 Linux 查询后不再提前卸载 GPU 驱动动态库，让它们保持加载到进程退出，避免 HIP/DTK 在线程局部对象退出清理时调用已卸载的代码。正常的 C/C++ 退出清理和输出写入检查保留；未捕获或忽略段错误，设备标识与 JSON schema 不变。针对外部清理回调的模拟回归检查通过不代表特定 BW 主机实测通过。Windows 的 FreeLibrary 行为未改。
+
+## 1.4.1：统一多平台运行时库发现
+
+将原先仅面向 HIP 的库路径探测重构为统一的表驱动加载器，按固定优先级对所有 Linux GPU 后端生效：`LD_LIBRARY_PATH`（目录优先）→ 厂商 SDK 环境变量（`ROCM_PATH`、`HIP_PATH`、`DTK_ROOT`、`MUSA_HOME`、`MUSA_PATH`、`HPCC_PATH`、`MACA_PATH`、`ONEAPI_ROOT`、`CUDA_HOME`、`CUDA_PATH`）→ 系统动态链接器（`ld.so.cache`）→ 常见默认安装目录及带版本号目录（如 `/opt/dtk-*`、`/opt/rocm-*`、`/usr/local/musa-*`、`/opt/hpcc-*`、`/opt/maca-*`）。
 
 ## 1.1.8：AMD Vega / ROCm 4.5.2 支持、底层环境诊断与失败不输出 JSON
 

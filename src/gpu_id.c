@@ -33,7 +33,7 @@ static Lib library(const char *name) { return dlopen(name, RTLD_NOW | RTLD_LOCAL
  * Keep normal exit/TLS cleanup and output error handling; do not use _Exit. */
 static void close_lib(Lib lib) { (void)lib; }
 #endif
-#define VERSION "1.4.0"
+#define VERSION "1.4.1"
 #include "gpu_id_vendor.h"
 #include "stcli_bench.h"
 #define LIMIT 256
@@ -142,6 +142,124 @@ static int contains_ci(const char *haystack, const char *needle) {
 static void copy_text(char *dst, size_t dst_size, const char *src) {
     size_t i=0; while(i+1<dst_size && src[i]) { dst[i]=src[i]; i++; } dst[i]=0;
 }
+typedef struct {
+    const char *const *names;
+    const char *const *env_roots;
+    const char *const *rel_dirs;
+    const char *const *std_dirs;
+    const char *const *scan_parents;
+} LibSpec;
+
+static Lib open_in_dir(const char *dir, size_t dir_len, const char *const *names) {
+    while (dir_len > 1 && dir[dir_len - 1] == '/') dir_len--;
+    if (dir_len < 1 || dir_len > 400) return NULL;
+    for (int i = 0; names[i]; i++) {
+        char path[512];
+        int n = snprintf(path, sizeof(path), "%.*s/%.96s", (int)dir_len, dir, names[i]);
+        if (n > 0 && (size_t)n < sizeof(path)) {
+            Lib lib = library(path);
+            if (lib) return lib;
+        }
+    }
+    return NULL;
+}
+
+static Lib open_in_root(const char *root, const char *const *rel_dirs, const char *const *names) {
+    if (!root || root[0] != '/' || strstr(root, "..") || !rel_dirs) return NULL;
+    size_t len = strlen(root);
+    while (len > 1 && root[len - 1] == '/') len--;
+    if (len < 2 || len > 320) return NULL;
+    for (int j = 0; rel_dirs[j]; j++) {
+        char dir[400];
+        int n = snprintf(dir, sizeof(dir), "%.*s/%.64s", (int)len, root, rel_dirs[j]);
+        if (n > 0 && (size_t)n < sizeof(dir)) {
+            Lib lib = open_in_dir(dir, (size_t)n, names);
+            if (lib) return lib;
+        }
+    }
+    return NULL;
+}
+
+static Lib open_in_versioned_parents(const char *const *scan_parents, const char *const *rel_dirs, const char *const *names) {
+    if (!scan_parents || !rel_dirs) return NULL;
+    for (int p = 0; scan_parents[p] && scan_parents[p + 1]; p += 2) {
+        const char *parent = scan_parents[p];
+        const char *prefix = scan_parents[p + 1];
+        size_t plen = strlen(prefix);
+        DIR *dir = opendir(parent);
+        if (!dir) continue;
+        char entries[32][128];
+        int count = 0;
+        struct dirent *ent;
+        while (count < 32 && (ent = readdir(dir)) != NULL) {
+            if (ent->d_name[0] == '.') continue;
+            if (strncmp(ent->d_name, prefix, plen) != 0) continue;
+            if (strlen(ent->d_name) >= sizeof(entries[0])) continue;
+            snprintf(entries[count], sizeof(entries[0]), "%.127s", ent->d_name);
+            count++;
+        }
+        closedir(dir);
+        /* Deterministic newest-first ordering (reverse lexicographical). */
+        for (int i = 1; i < count; i++) {
+            char key[128];
+            memcpy(key, entries[i], sizeof(key));
+            int j = i;
+            while (j > 0 && strcmp(entries[j - 1], key) < 0) {
+                memcpy(entries[j], entries[j - 1], sizeof(key));
+                j--;
+            }
+            memcpy(entries[j], key, sizeof(key));
+        }
+        for (int i = 0; i < count; i++) {
+            char root[300];
+            int n = snprintf(root, sizeof(root), "%.128s/%.127s", parent, entries[i]);
+            if (n > 0 && (size_t)n < sizeof(root)) {
+                Lib lib = open_in_root(root, rel_dirs, names);
+                if (lib) return lib;
+            }
+        }
+    }
+    return NULL;
+}
+
+/* Unified POSIX/Linux runtime library discovery:
+ *   1. LD_LIBRARY_PATH (directory-first so user overrides beat system libs)
+ *   2. Explicit SDK root environment variables (ROCM_PATH, MUSA_HOME, MACA_PATH, ...)
+ *   3. Standard dynamic linker (ld.so.cache / default search paths)
+ *   4. Common fixed vendor directories
+ *   5. Versioned vendor directories under standard parents (/opt/rocm-*, /usr/local/musa-*, ...) */
+static Lib open_backend_library(const LibSpec *spec) {
+    if (!spec || !spec->names) return NULL;
+    const char *ld = getenv("LD_LIBRARY_PATH");
+    if (ld && ld[0]) {
+        const char *p = ld;
+        while (*p) {
+            const char *colon = strchr(p, ':');
+            size_t len = colon ? (size_t)(colon - p) : strlen(p);
+            if (len >= 1) {
+                Lib lib = open_in_dir(p, len, spec->names);
+                if (lib) return lib;
+            }
+            if (!colon) break;
+            p = colon + 1;
+        }
+    }
+    if (spec->env_roots && spec->rel_dirs) {
+        for (int i = 0; spec->env_roots[i]; i++) {
+            Lib lib = open_in_root(getenv(spec->env_roots[i]), spec->rel_dirs, spec->names);
+            if (lib) return lib;
+        }
+    }
+    Lib lib = first_library(spec->names);
+    if (lib) return lib;
+    if (spec->std_dirs) {
+        for (int i = 0; spec->std_dirs[i]; i++) {
+            lib = open_in_dir(spec->std_dirs[i], strlen(spec->std_dirs[i]), spec->names);
+            if (lib) return lib;
+        }
+    }
+    return open_in_versioned_parents(spec->scan_parents, spec->rel_dirs, spec->names);
+}
 #endif
 #ifdef __linux__
 #ifndef GPU_ID_KFD_ROOT
@@ -241,53 +359,6 @@ static int read_hip_unique_id(const char *bdf, Uuid *out) {
     }
     closedir(dir);
     return found;
-}
-static Lib open_hip_ld_path(void) {
-    const char *ld=getenv("LD_LIBRARY_PATH");
-    if(!ld || !ld[0]) return NULL;
-    static const char *const names[]={
-        "libamdhip64.so","libamdhip64.so.7","libamdhip64.so.6","libamdhip64.so.5","libamdhip64.so.4",NULL
-    };
-    const char *p=ld;
-    while(*p) {
-        const char *colon=strchr(p,':');
-        size_t len=colon?(size_t)(colon-p):strlen(p);
-        while(len>1 && p[len-1]=='/') len--;
-        if(len>=1 && len<=440) {
-            for(int i=0;names[i];i++) {
-                char path[512];
-                int n=snprintf(path,sizeof(path),"%.*s/%s",(int)len,p,names[i]);
-                if(n>0 && (size_t)n<sizeof(path)) {
-                    Lib lib=library(path);
-                    if(lib) return lib;
-                }
-            }
-        }
-        if(!colon) break;
-        p=colon+1;
-    }
-    return NULL;
-}
-static Lib open_hip_env_root(const char *env_name) {
-    const char *root=getenv(env_name);
-    if(!root || root[0]!='/' || strstr(root,"..")) return NULL;
-    size_t len=strlen(root);
-    while(len>1 && root[len-1]=='/') len--;
-    if(len<2 || len>384) return NULL;
-    static const char *const rels[]={
-        "lib/libamdhip64.so","lib/libamdhip64.so.7","lib/libamdhip64.so.6","lib/libamdhip64.so.5","lib/libamdhip64.so.4",
-        "hip/lib/libamdhip64.so","hip/lib/libamdhip64.so.4","hip/lib/libamdhip64.so.5","hip/lib/libamdhip64.so.6","hip/lib/libamdhip64.so.7",
-        NULL
-    };
-    for(int i=0;rels[i];i++) {
-        char path[512];
-        int n=snprintf(path,sizeof(path),"%.*s/%s",(int)len,root,rels[i]);
-        if(n>0 && (size_t)n<sizeof(path)) {
-            Lib lib=library(path);
-            if(lib) return lib;
-        }
-    }
-    return NULL;
 }
 #if defined(__linux__) && !defined(GPU_ID_SYCL)
 static int read_pci_hex_u32(unsigned domain, unsigned bus, unsigned device, unsigned function, const char *attr, unsigned *out) {
@@ -443,30 +514,35 @@ static void enumerate(const char *backend, int explicit_backend) {
     const char *const nvml_libs[]={"nvml.dll",NULL};
     Lib lib=first_library(cuda?cuda_libs:musa?musa_libs:hcr?hcr_libs:hip_libs);
 #else
-    const char *const cuda_libs[]={"libcuda.so.1","libcuda.so",NULL};
-    const char *const musa_libs[]={"libmusa.so.1","libmusa.so",NULL};
-    const char *const hip_dyn_libs[]={"libamdhip64.so","libamdhip64.so.7","libamdhip64.so.6","libamdhip64.so.5","libamdhip64.so.4",NULL};
-    const char *const hip_std_libs[]={
-        "/opt/dtk/hip/lib/libamdhip64.so","/opt/dtk/lib/libamdhip64.so",
-        "/opt/rocm/lib/libamdhip64.so","/opt/rocm/lib/libamdhip64.so.7","/opt/rocm/lib/libamdhip64.so.6",
-        "/opt/rocm/lib/libamdhip64.so.5","/opt/rocm/lib/libamdhip64.so.4",
-        "/opt/rocm/hip/lib/libamdhip64.so","/opt/rocm/hip/lib/libamdhip64.so.4",
-        "/opt/rocm-4.5.2/hip/lib/libamdhip64.so","/opt/rocm-4.5.2/hip/lib/libamdhip64.so.4",NULL
-    };
-    const char *const hcr_libs[]={"libhcruntime.so","/opt/hpcc/lib/libhcruntime.so","/opt/hpcc/lib64/libhcruntime.so",NULL};
-    const char *const nvml_libs[]={"libnvidia-ml.so.1",NULL};
-    Lib lib=NULL;
-    if(hip) {
-#ifdef __linux__
-        lib=open_hip_ld_path();
-        if(!lib) lib=open_hip_env_root("ROCM_PATH");
-        if(!lib) lib=open_hip_env_root("HIP_PATH");
-#endif
-        if(!lib) lib=first_library(hip_dyn_libs);
-        if(!lib) lib=first_library(hip_std_libs);
-    } else {
-        lib=first_library(cuda?cuda_libs:musa?musa_libs:hcr_libs);
-    }
+    static const char *const cuda_names[]={"libcuda.so.1","libcuda.so",NULL};
+    static const char *const cuda_envs[]={"CUDA_HOME","CUDA_PATH",NULL};
+    static const char *const cuda_rels[]={"lib64","lib",NULL};
+    static const LibSpec cuda_spec={cuda_names,cuda_envs,cuda_rels,NULL,NULL};
+
+    static const char *const musa_names[]={"libmusa.so.1","libmusa.so",NULL};
+    static const char *const musa_envs[]={"MUSA_HOME","MUSA_PATH",NULL};
+    static const char *const lib_rels[]={"lib","lib64",NULL};
+    static const char *const musa_std[]={"/usr/local/musa/lib","/usr/local/musa/lib64",NULL};
+    static const char *const musa_scan[]={"/usr/local","musa-",NULL};
+    static const LibSpec musa_spec={musa_names,musa_envs,lib_rels,musa_std,musa_scan};
+
+    static const char *const hip_names[]={"libamdhip64.so","libamdhip64.so.7","libamdhip64.so.6","libamdhip64.so.5","libamdhip64.so.4",NULL};
+    static const char *const hip_envs[]={"ROCM_PATH","HIP_PATH","DTK_ROOT",NULL};
+    static const char *const hip_rels[]={"lib","lib64","hip/lib",NULL};
+    static const char *const hip_std[]={"/opt/dtk/hip/lib","/opt/dtk/lib","/opt/rocm/lib","/opt/rocm/hip/lib",NULL};
+    static const char *const hip_scan[]={"/opt","dtk-","/opt","rocm-",NULL};
+    static const LibSpec hip_spec={hip_names,hip_envs,hip_rels,hip_std,hip_scan};
+
+    static const char *const hcr_names[]={"libhcruntime.so",NULL};
+    static const char *const hcr_envs[]={"HPCC_PATH","MACA_PATH",NULL};
+    static const char *const hcr_std[]={"/opt/hpcc/lib","/opt/hpcc/lib64","/opt/maca/lib","/opt/maca/lib64",NULL};
+    static const char *const hcr_scan[]={"/opt","hpcc-","/opt","maca-",NULL};
+    static const LibSpec hcr_spec={hcr_names,hcr_envs,lib_rels,hcr_std,hcr_scan};
+
+    static const char *const nvml_names[]={"libnvidia-ml.so.1",NULL};
+    static const LibSpec nvml_spec={nvml_names,NULL,NULL,NULL,NULL};
+
+    Lib lib=open_backend_library(cuda?&cuda_spec:musa?&musa_spec:hcr?&hcr_spec:&hip_spec);
 #endif
     if(!lib) {
         set_backend_state(backend,ST_NO_LIB,0);
@@ -502,7 +578,11 @@ static void enumerate(const char *backend, int explicit_backend) {
     set_backend_state(backend,ST_OK,0);
     Lib nvml=NULL; NvInit nv_shutdown=NULL; NvHandle handle=NULL; NvSerial serial=NULL;
     if(cuda) {
+#ifdef _WIN32
         nvml=first_library(nvml_libs);
+#else
+        nvml=open_backend_library(&nvml_spec);
+#endif
 #ifdef _WIN32
         if(!nvml) {
             char path[1024]; DWORD len=GetEnvironmentVariableA("ProgramW6432",path,sizeof(path));
@@ -570,8 +650,12 @@ static void enumerate_intel(int explicit_backend) {
     if(explicit_backend) problem("intel","Intel Level Zero backend requires Linux.");
     return;
 #else
-    const char *const libs[]={"libze_loader.so.1","libze_loader.so",NULL};
-    Lib lib=first_library(libs);
+    static const char *const names[]={"libze_loader.so.1","libze_loader.so",NULL};
+    static const char *const envs[]={"ONEAPI_ROOT",NULL};
+    static const char *const rels[]={"compiler/latest/lib","lib","lib64",NULL};
+    static const char *const std_dirs[]={"/opt/intel/oneapi/compiler/latest/lib",NULL};
+    static const LibSpec spec={names,envs,rels,std_dirs,NULL};
+    Lib lib=open_backend_library(&spec);
     if(!lib) { set_backend_state("intel",ST_NO_LIB,0); if(explicit_backend) problem("intel","Level Zero loader unavailable; install intel-gpu-tools / level-zero."); return; }
     ZeInit init=(ZeInit)symbol(lib,"zeInit");
     ZeDriverGet driver_get=(ZeDriverGet)symbol(lib,"zeDriverGet");
@@ -633,8 +717,9 @@ static void enumerate_lisuan(int explicit_backend) {
     if(explicit_backend) problem("lisuan","OpenCL backend requires Linux.");
     return;
 #else
-    const char *const libs[]={"libOpenCL.so.1","libOpenCL.so",NULL};
-    Lib lib=first_library(libs);
+    static const char *const names[]={"libOpenCL.so.1","libOpenCL.so",NULL};
+    static const LibSpec spec={names,NULL,NULL,NULL,NULL};
+    Lib lib=open_backend_library(&spec);
     if(!lib) { set_backend_state("lisuan",ST_NO_LIB,0); if(explicit_backend) problem("lisuan","OpenCL loader unavailable; install the Lisuan OpenCL runtime."); return; }
     ClGetPlatformIDs get_platforms=(ClGetPlatformIDs)symbol(lib,"clGetPlatformIDs");
     ClGetDeviceIDs get_devices=(ClGetDeviceIDs)symbol(lib,"clGetDeviceIDs");

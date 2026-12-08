@@ -387,8 +387,8 @@ class StcliBenchTests(unittest.TestCase):
         proc = subprocess.run([str(kat_bin)], capture_output=True, text=True, check=True)
         self.assertEqual(proc.stdout.strip(), 'CRYPTO_KAT_OK')
 
-    def test_rejects_pubkey_cli_flag_and_version_is_140(self):
-        self.assertEqual(self.run_stcli('--version').stdout.strip(), '1.4.0')
+    def test_rejects_pubkey_cli_flag_and_version_is_141(self):
+        self.assertEqual(self.run_stcli('--version').stdout.strip(), '1.4.1')
         p = self.run_stcli('bench', 'pack', '--pubkey', 'x.pem', '-o', 'out.stbench')
         self.assertEqual(p.returncode, 2)
 

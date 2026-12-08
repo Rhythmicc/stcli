@@ -395,7 +395,7 @@ class HelperTest(unittest.TestCase):
     def test_version_and_help_brand(self):
         p = self.run_helper('--version')
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertEqual(p.stdout.strip(), '1.4.0')
+        self.assertEqual(p.stdout.strip(), '1.4.1')
         h = self.run_helper('--help')
         self.assertEqual(h.returncode, 0, h.stderr)
         self.assertIn('stcli', h.stdout)
@@ -421,6 +421,48 @@ class HelperTest(unittest.TestCase):
         gid = self.run_helper('gpu-id', '--backend', 'cuda')
         self.assertEqual(gid.returncode, 0, gid.stderr)
         self.assertEqual(len(parse_format_b(gid.stdout)), 2)
+
+    def test_unified_env_root_discovery_across_backends(self):
+        base = {
+            k: v for k, v in os.environ.items()
+            if not k.startswith('FIXTURE_') and k not in (
+                'LD_LIBRARY_PATH', 'ROCM_PATH', 'HIP_PATH', 'DTK_ROOT',
+                'MUSA_HOME', 'MUSA_PATH', 'HPCC_PATH', 'MACA_PATH',
+                'ONEAPI_ROOT', 'CUDA_HOME', 'CUDA_PATH',
+            )
+        }
+        cases = [
+            ('musa', 'MUSA_HOME', 'lib', 'libmusa.so.1', 'musa-00010203-04050607-08090a0b-0c0d0e0f'),
+            ('hcr', 'MACA_PATH', 'lib', 'libhcruntime.so', 'hc-00010203-04050607-08090a0b-0c0d0e0f'),
+            ('hip', 'DTK_ROOT', 'hip/lib', 'libamdhip64.so', 'hip-00010203-04050607-08090a0b-0c0d0e0f'),
+        ]
+        for backend, env_var, rel_dir, soname, expected_id in cases:
+            sdk_root = self.root / f'sdk-{backend}'
+            lib_dir = sdk_root / rel_dir
+            lib_dir.mkdir(parents=True, exist_ok=True)
+            subprocess.run(
+                ['gcc', '-shared', '-fPIC', '-Wall', '-Wextra', '-Werror',
+                 str(FIXTURES / 'driver_fixture.c'), '-o', str(lib_dir / soname)],
+                check=True,
+            )
+            p = subprocess.run(
+                [str(BINARY), 'gpu-id', '--backend', backend],
+                env={**base, env_var: str(sdk_root), 'FIXTURE_COUNT': '1', 'FIXTURE_PCI': 'not-a-bdf'},
+                text=True,
+                capture_output=True,
+            )
+            self.assertEqual(p.returncode, 0, f'{backend} via {env_var}: {p.stderr}')
+            self.assertEqual(parse_format_b(p.stdout)[0]['license_id'], expected_id)
+
+        # Path traversal in SDK root env var must be rejected safely.
+        p_bad = subprocess.run(
+            [str(BINARY), 'gpu-id', '--backend', 'musa'],
+            env={**base, 'MUSA_HOME': f'{self.root}/../{self.root.name}/sdk-musa'},
+            text=True,
+            capture_output=True,
+        )
+        self.assertEqual(p_bad.returncode, 1)
+        self.assertEqual(p_bad.stdout, '')
 
 
 if __name__ == '__main__':
