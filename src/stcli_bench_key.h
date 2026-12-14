@@ -1,6 +1,6 @@
 /* Built-in default X25519 public key for stcli bench pack.
  * Only the public key is embedded here; the matching private key stays strictly
- * on the offline compute host (ssslab-login-1, mode 0600).
+ * on the offline compute host (mode 0600).
  * Compile-time overrides are reserved strictly for automated unit tests.
  */
 #ifndef STCLI_BENCH_KEY_H

@@ -33,7 +33,7 @@ static Lib library(const char *name) { return dlopen(name, RTLD_NOW | RTLD_LOCAL
  * Keep normal exit/TLS cleanup and output error handling; do not use _Exit. */
 static void close_lib(Lib lib) { (void)lib; }
 #endif
-#define VERSION "1.4.1"
+#define VERSION "1.4.2"
 #include "gpu_id_vendor.h"
 #include "stcli_bench.h"
 #define LIMIT 256

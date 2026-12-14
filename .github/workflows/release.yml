@@ -36,12 +36,12 @@ jobs:
           STAGE=$(mktemp -d)
           SRC_DIR="$STAGE/stcli-$VER"
           mkdir -p "$SRC_DIR"
-          cp LICENSE README.md "$SRC_DIR/"
+          cp LICENSE README.md README.zh-CN.md "$SRC_DIR/"
           cp -R scripts src vendor tests "$SRC_DIR/"
           find "$SRC_DIR" -name '__pycache__' -type d -exec rm -rf {} +
           find "$SRC_DIR" \( -name '*.pyc' -o -name '*.o' \) -delete
           tar --sort=name --owner=0 --group=0 --numeric-owner -czf "dist/stcli-source-${VER}.tar.gz" -C "$STAGE" "stcli-$VER"
-          cp README.md dist/README.txt
+          cp README.zh-CN.md dist/README.txt
           TAG_ARG=""
           if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
             TAG_ARG="${GITHUB_REF_NAME}"
