@@ -33,7 +33,7 @@ static Lib library(const char *name) { return dlopen(name, RTLD_NOW | RTLD_LOCAL
  * Keep normal exit/TLS cleanup and output error handling; do not use _Exit. */
 static void close_lib(Lib lib) { (void)lib; }
 #endif
-#define VERSION "1.4.2"
+#define VERSION "1.4.3"
 #include "gpu_id_vendor.h"
 #include "stcli_bench.h"
 #define LIMIT 256
@@ -97,7 +97,6 @@ static void uuid_text(char *out, size_t size, const char *prefix, const Uuid *uu
         uuid->bytes[0],uuid->bytes[1],uuid->bytes[2],uuid->bytes[3],uuid->bytes[4],uuid->bytes[5],uuid->bytes[6],uuid->bytes[7],
         uuid->bytes[8],uuid->bytes[9],uuid->bytes[10],uuid->bytes[11],uuid->bytes[12],uuid->bytes[13],uuid->bytes[14],uuid->bytes[15]);
 }
-#ifndef _WIN32
 /* Level Zero returns Intel's 128-bit UUID least-significant byte first; the
  * license inventory uses the canonical 8-4-4-4-12 form, so serialize it
  * most-significant byte first. */
@@ -106,7 +105,6 @@ static void uuid_canonical(char *out, size_t size, const Uuid *uuid) {
     snprintf(out, size, "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
         b[15],b[14],b[13],b[12],b[11],b[10],b[9],b[8],b[7],b[6],b[5],b[4],b[3],b[2],b[1],b[0]);
 }
-#endif
 static int uuid_nonzero(const Uuid *uuid) { for(int i=0;i<16;i++) if(uuid->bytes[i]) return 1; return 0; }
 static int hip_uuid_placeholder(const Uuid *uuid) {
     const unsigned char *b=uuid->bytes;
@@ -129,7 +127,6 @@ static int usable_serial(const char *text) {
         if(!isalnum(*p) && *p!='-' && *p!='_' && *p!='.' && *p!=':') return 0;
     return 1;
 }
-#ifndef _WIN32
 static int contains_ci(const char *haystack, const char *needle) {
     size_t n=strlen(needle); if(!n) return 1;
     for(const char *p=haystack; *p; p++) {
@@ -142,6 +139,7 @@ static int contains_ci(const char *haystack, const char *needle) {
 static void copy_text(char *dst, size_t dst_size, const char *src) {
     size_t i=0; while(i+1<dst_size && src[i]) { dst[i]=src[i]; i++; } dst[i]=0;
 }
+#ifndef _WIN32
 typedef struct {
     const char *const *names;
     const char *const *env_roots;
@@ -509,7 +507,7 @@ static void enumerate(const char *backend, int explicit_backend) {
 #ifdef _WIN32
     const char *const cuda_libs[]={"nvcuda.dll",NULL};
     const char *const musa_libs[]={"musa.dll",NULL};
-    const char *const hip_libs[]={"amdhip64.dll",NULL};
+    const char *const hip_libs[]={"amdhip64_7.dll","amdhip64_6.dll","amdhip64.dll",NULL};
     const char *const hcr_libs[]={"hcruntime.dll",NULL};
     const char *const nvml_libs[]={"nvml.dll",NULL};
     Lib lib=first_library(cuda?cuda_libs:musa?musa_libs:hcr?hcr_libs:hip_libs);
@@ -647,8 +645,8 @@ static void enumerate(const char *backend, int explicit_backend) {
 }
 static void enumerate_intel(int explicit_backend) {
 #ifdef _WIN32
-    if(explicit_backend) problem("intel","Intel Level Zero backend requires Linux.");
-    return;
+    static const char *const names[]={"ze_loader.dll",NULL};
+    Lib lib=first_library(names);
 #else
     static const char *const names[]={"libze_loader.so.1","libze_loader.so",NULL};
     static const char *const envs[]={"ONEAPI_ROOT",NULL};
@@ -656,7 +654,8 @@ static void enumerate_intel(int explicit_backend) {
     static const char *const std_dirs[]={"/opt/intel/oneapi/compiler/latest/lib",NULL};
     static const LibSpec spec={names,envs,rels,std_dirs,NULL};
     Lib lib=open_backend_library(&spec);
-    if(!lib) { set_backend_state("intel",ST_NO_LIB,0); if(explicit_backend) problem("intel","Level Zero loader unavailable; install intel-gpu-tools / level-zero."); return; }
+#endif
+    if(!lib) { set_backend_state("intel",ST_NO_LIB,0); if(explicit_backend) problem("intel","Level Zero loader unavailable; install Intel GPU driver / level-zero runtime."); return; }
     ZeInit init=(ZeInit)symbol(lib,"zeInit");
     ZeDriverGet driver_get=(ZeDriverGet)symbol(lib,"zeDriverGet");
     ZeDeviceGet device_get=(ZeDeviceGet)symbol(lib,"zeDeviceGet");
@@ -710,16 +709,16 @@ static void enumerate_intel(int explicit_backend) {
     }
     free(drivers);
     close_lib(lib);
-#endif
 }
 static void enumerate_lisuan(int explicit_backend) {
 #ifdef _WIN32
-    if(explicit_backend) problem("lisuan","OpenCL backend requires Linux.");
-    return;
+    static const char *const names[]={"OpenCL.dll",NULL};
+    Lib lib=first_library(names);
 #else
     static const char *const names[]={"libOpenCL.so.1","libOpenCL.so",NULL};
     static const LibSpec spec={names,NULL,NULL,NULL,NULL};
     Lib lib=open_backend_library(&spec);
+#endif
     if(!lib) { set_backend_state("lisuan",ST_NO_LIB,0); if(explicit_backend) problem("lisuan","OpenCL loader unavailable; install the Lisuan OpenCL runtime."); return; }
     ClGetPlatformIDs get_platforms=(ClGetPlatformIDs)symbol(lib,"clGetPlatformIDs");
     ClGetDeviceIDs get_devices=(ClGetDeviceIDs)symbol(lib,"clGetDeviceIDs");
@@ -763,7 +762,6 @@ static void enumerate_lisuan(int explicit_backend) {
     set_backend_state("lisuan",found_lisuan?ST_OK:ST_NO_DEV,0);
     if(explicit_backend && !found_lisuan) problem("lisuan","no Lisuan OpenCL device found; check the runtime and allocation.");
     close_lib(lib);
-#endif
 }
 static void json_string(FILE *out,const char *s) {
     fputc('"',out); for(const unsigned char *p=(const unsigned char*)s;*p;p++) {

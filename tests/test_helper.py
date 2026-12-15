@@ -395,7 +395,7 @@ class HelperTest(unittest.TestCase):
     def test_version_and_help_brand(self):
         p = self.run_helper('--version')
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertEqual(p.stdout.strip(), '1.4.2')
+        self.assertEqual(p.stdout.strip(), '1.4.3')
         h = self.run_helper('--help')
         self.assertEqual(h.returncode, 0, h.stderr)
         self.assertIn('stcli', h.stdout)

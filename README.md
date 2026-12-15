@@ -118,20 +118,20 @@ By default, `bench inspect` and `bench pack` stream-validate every `.mtx` and RH
 | `stcli-linux-aarch64` | Linux ARM64 | glibc 2.17+ |
 | `stcli-linux-loongarch64` | Linux LoongArch64 | glibc 2.36+ |
 | `stcli-linux-riscv64` | Linux RISC-V 64 | glibc 2.27+ |
-| `stcli-windows-x86_64.exe` | Windows x64 | Windows 10/11 (NVIDIA) |
+| `stcli-windows-x86_64.exe` | Windows x64 | Windows 10/11 (NVIDIA, AMD, Intel, Moore Threads, MetaX, Lisuan) |
 
 ### GPU Backends & Runtime Discovery
 
 All Linux builds dynamically load vendor drivers at runtime (`dlopen`)—no vendor SDK headers are required at compile time.
 
-| Backend | Accelerators | Runtime Library | SDK Env Roots |
-| --- | --- | --- | --- |
-| `cuda` | NVIDIA | `libcuda.so.1`, `libnvidia-ml.so.1` | `CUDA_HOME`, `CUDA_PATH` |
-| `hip` | AMD ROCm, Hygon DTK | `libamdhip64.so` (`.so.4`–`.so.7`) | `ROCM_PATH`, `HIP_PATH`, `DTK_ROOT` |
-| `musa` | Moore Threads | `libmusa.so.1` | `MUSA_HOME`, `MUSA_PATH` |
-| `hcr` | MetaX HPCC / MACA | `libhcruntime.so` | `HPCC_PATH`, `MACA_PATH` |
-| `intel` | Intel GPU (Level Zero) | `libze_loader.so.1` | `ONEAPI_ROOT` |
-| `lisuan` | Lisuan (OpenCL) | `libOpenCL.so.1` | — |
+| Backend | Accelerators | Linux Runtime | Windows Runtime | Linux SDK Env Roots |
+| --- | --- | --- | --- | --- |
+| `cuda` | NVIDIA | `libcuda.so.1`, `libnvidia-ml.so.1` | `nvcuda.dll`, `nvml.dll` | `CUDA_HOME`, `CUDA_PATH` |
+| `hip` | AMD ROCm, Hygon DTK | `libamdhip64.so` (`.so.4`–`.so.7`) | `amdhip64_7.dll`, `amdhip64_6.dll`, `amdhip64.dll` | `ROCM_PATH`, `HIP_PATH`, `DTK_ROOT` |
+| `musa` | Moore Threads | `libmusa.so.1` | `musa.dll` | `MUSA_HOME`, `MUSA_PATH` |
+| `hcr` | MetaX HPCC / MACA | `libhcruntime.so` | `hcruntime.dll` | `HPCC_PATH`, `MACA_PATH` |
+| `intel` | Intel GPU (Level Zero) | `libze_loader.so.1` | `ze_loader.dll` | `ONEAPI_ROOT` |
+| `lisuan` | Lisuan (OpenCL) | `libOpenCL.so.1` | `OpenCL.dll` | — |
 
 On Linux, every backend searches for its runtime library in a uniform, deterministic order:
 
