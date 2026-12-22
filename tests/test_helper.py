@@ -71,7 +71,7 @@ class HelperTest(unittest.TestCase):
         cls.zstd_obj = cls.root / 'zstd.o'
         subprocess.run(
             ['gcc', '-O2', '-g0', '-DZSTD_DISABLE_ASM', '-DZSTD_MULTITHREAD=0',
-             '-DZSTD_LEGACY_SUPPORT=0', '-w', '-c', str(VENDOR / 'zstd.c'), '-o', str(cls.zstd_obj)],
+             '-DZSTD_LEGACY_SUPPORT=0', '-ffunction-sections', '-fdata-sections', '-w', '-c', str(VENDOR / 'zstd.c'), '-o', str(cls.zstd_obj)],
             check=True,
         )
         lib = cls.root / 'libcuda.so.1'
@@ -151,10 +151,10 @@ class HelperTest(unittest.TestCase):
         empty_kfd = self.root / 'empty-kfd'
         empty_kfd.mkdir(exist_ok=True)
         binary = self.root / 'helper-hip-no-sysfs'
-        subprocess.run(['gcc', '-O2', '-Wall', '-Wextra', '-Werror',
+        subprocess.run(['gcc', '-O2', '-Wall', '-Wextra', '-Werror', '-Wl,--gc-sections',
                         '-DGPU_ID_PCI_ROOT="' + str(empty_pci) + '"',
                         '-DGPU_ID_KFD_ROOT="' + str(empty_kfd) + '"',
-                        str(SRC / 'gpu_id.c'), str(self.zstd_obj), '-ldl', '-o', str(binary)], check=True)
+                        str(SRC / 'gpu_id.c'), str(self.zstd_obj), '-ldl', '-lpthread', '-o', str(binary)], check=True)
         for setting in [{'FIXTURE_UUID_ERROR': '1'}, {'FIXTURE_ZERO_UUID': '1'}, {'FIXTURE_HIP_PLACEHOLDER_UUID': '1'}]:
             p = self.run_helper('--backend', 'hip', _binary=binary, **setting)
             self.assertEqual(p.returncode, 1)
@@ -178,11 +178,11 @@ class HelperTest(unittest.TestCase):
         (dev / 'unique_id').write_text('0213f2e6924a1164\n')
         (node / 'properties').write_text(f'domain 0\nlocation_id 768\nunique_id {int("0213f2e6924a1164", 16)}\n')
         binary = self.root / 'helper-vega'
-        subprocess.run(['gcc', '-O2', '-Wall', '-Wextra', '-Werror',
+        subprocess.run(['gcc', '-O2', '-Wall', '-Wextra', '-Werror', '-Wl,--gc-sections',
                         '-DGPU_ID_PCI_ROOT="' + str(pci) + '"',
                         '-DGPU_ID_KFD_ROOT="' + str(kfd) + '"',
                         '-DGPU_ID_KFD_DEV="' + str(kfd_dev) + '"',
-                        str(SRC / 'gpu_id.c'), str(self.zstd_obj), '-ldl', '-o', str(binary)], check=True)
+                        str(SRC / 'gpu_id.c'), str(self.zstd_obj), '-ldl', '-lpthread', '-o', str(binary)], check=True)
         # 1) ROCm 7.2.1 path via hipDeviceGetUuid (ASCII hex bytes).
         p = self.run_helper('--backend', 'hip', _binary=binary, FIXTURE_COUNT='1',
                             FIXTURE_NAME='Radeon Vega Frontier Edition', FIXTURE_PCI='0000:03:00.0',
@@ -234,10 +234,10 @@ class HelperTest(unittest.TestCase):
         (dev / 'device').write_text('0x6863\n')
         missing_kfd = self.root / 'missing-kfd'
         binary = self.root / 'helper-diag'
-        subprocess.run(['gcc', '-O2', '-Wall', '-Wextra', '-Werror',
+        subprocess.run(['gcc', '-O2', '-Wall', '-Wextra', '-Werror', '-Wl,--gc-sections',
                         '-DGPU_ID_PCI_ROOT="' + str(pci) + '"',
                         '-DGPU_ID_KFD_DEV="' + str(missing_kfd) + '"',
-                        str(SRC / 'gpu_id.c'), str(self.zstd_obj), '-ldl', '-o', str(binary)], check=True)
+                        str(SRC / 'gpu_id.c'), str(self.zstd_obj), '-ldl', '-lpthread', '-o', str(binary)], check=True)
         empty_lib = self.root / 'empty-lib'
         empty_lib.mkdir(exist_ok=True)
         base = {k: v for k, v in os.environ.items() if not k.startswith('FIXTURE_') and k not in ('LD_LIBRARY_PATH', 'ROCM_PATH', 'HIP_PATH')}
@@ -269,9 +269,9 @@ class HelperTest(unittest.TestCase):
         device = pci / '0000:99:00.0'
         device.mkdir(exist_ok=True)
         binary = self.root / 'helper-with-test-sysfs'
-        subprocess.run(['gcc', '-O2', '-Wall', '-Wextra', '-Werror',
+        subprocess.run(['gcc', '-O2', '-Wall', '-Wextra', '-Werror', '-Wl,--gc-sections',
                         '-DGPU_ID_PCI_ROOT="' + str(pci) + '"', str(SRC / 'gpu_id.c'),
-                        str(self.zstd_obj), '-ldl', '-o', str(binary)], check=True)
+                        str(self.zstd_obj), '-ldl', '-lpthread', '-o', str(binary)], check=True)
         for value, name, vendor in [
             ('0x1d94\n', 'Z100', 'hygon'),
             ('0x1002\n', 'Z100', 'amd'),
@@ -297,8 +297,8 @@ class HelperTest(unittest.TestCase):
         device = pci / '0000:98:00.0'
         device.mkdir(parents=True, exist_ok=True)
         binary = self.root / 'helper-activity-metadata'
-        subprocess.run(['gcc', '-O2', '-Wall', '-Wextra', '-Werror', '-DGPU_ID_PCI_ROOT="' + str(pci) + '"',
-                        str(SRC / 'gpu_id.c'), str(self.zstd_obj), '-ldl', '-o', str(binary)], check=True)
+        subprocess.run(['gcc', '-O2', '-Wall', '-Wextra', '-Werror', '-Wl,--gc-sections', '-DGPU_ID_PCI_ROOT="' + str(pci) + '"',
+                        str(SRC / 'gpu_id.c'), str(self.zstd_obj), '-ldl', '-lpthread', '-o', str(binary)], check=True)
         for key, value in [('vendor', '0x1d94'), ('device', '0xffff'), ('subsystem_vendor', '0x1d94'),
                            ('subsystem_device', '0xfffe'), ('mem_info_vram_total', str(64 * 1024 ** 3)),
                            ('product_number', '01-SYNTHETIC'), ('vbios_version', 'TEST-ONLY-VBIOS')]:
@@ -395,7 +395,7 @@ class HelperTest(unittest.TestCase):
     def test_version_and_help_brand(self):
         p = self.run_helper('--version')
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertEqual(p.stdout.strip(), '1.4.3')
+        self.assertEqual(p.stdout.strip(), '1.4.4')
         h = self.run_helper('--help')
         self.assertEqual(h.returncode, 0, h.stderr)
         self.assertIn('stcli', h.stdout)
@@ -463,6 +463,150 @@ class HelperTest(unittest.TestCase):
         )
         self.assertEqual(p_bad.returncode, 1)
         self.assertEqual(p_bad.stdout, '')
+
+    def _build_maca_fixture_dir(self, name):
+        mdir = self.root / name
+        mdir.mkdir(parents=True, exist_ok=True)
+        mc_lib = mdir / 'libmcruntime.so'
+        subprocess.run(
+            ['gcc', '-shared', '-fPIC', '-Wall', '-Wextra', '-Werror',
+             str(FIXTURES / 'maca_fixture.c'), '-o', str(mc_lib)],
+            check=True,
+        )
+        sml_lib = mdir / 'libmxsml.so.2'
+        if not sml_lib.exists():
+            sml_lib.symlink_to(mc_lib.name)
+        return mdir
+
+    def test_maca_board_serial_bdf_matching_and_alias(self):
+        mdir = self._build_maca_fixture_dir('maca-basic')
+        base = {k: v for k, v in os.environ.items() if not k.startswith('FIXTURE_')}
+        for args in [('gpu-id', '--backend', 'hcr'), ('gpu-id', '--backend', 'maca'), ('--backend', 'maca')]:
+            p = subprocess.run(
+                [str(BINARY), *args],
+                env={**base, 'LD_LIBRARY_PATH': str(mdir)},
+                text=True,
+                capture_output=True,
+            )
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertEqual(p.stderr, '')
+            rows = parse_format_b(p.stdout)
+            self.assertEqual([r['backend'] for r in rows], ['hcr', 'hcr'])
+            self.assertEqual([r['vendor'] for r in rows], ['hcr', 'hcr'])
+            self.assertEqual([r['name'] for r in rows], ['MetaX C500', 'MetaX C500'])
+            self.assertEqual([r['license_id'] for r in rows], ['AENA2433000771', 'AENA2433000195'])
+        # Fallback device name from MxSML when mcDeviceGetName fails.
+        p_name = subprocess.run(
+            [str(BINARY), 'gpu-id', '--backend', 'hcr'],
+            env={**base, 'LD_LIBRARY_PATH': str(mdir), 'FIXTURE_MACA_NAME_ERR': '1'},
+            text=True,
+            capture_output=True,
+        )
+        self.assertEqual(p_name.returncode, 0, p_name.stderr)
+        self.assertEqual([r['name'] for r in parse_format_b(p_name.stdout)], ['MXC500', 'MXC500'])
+
+    def test_maca_uuid_fallback_when_board_serial_unavailable_or_invalid(self):
+        mdir = self._build_maca_fixture_dir('maca-fallback')
+        base = {k: v for k, v in os.environ.items() if not k.startswith('FIXTURE_')}
+        expected = [
+            'maca-GPU-61f0ee77-ecc6-6dae-6b90-c26154fa1f02',
+            'maca-GPU-237232cd-949f-ccce-3d86-46ff1c1934a2',
+        ]
+        for extra in [
+            {'FIXTURE_MXSML_SERIAL_ERR': '1'},
+            {'FIXTURE_MXSML_SERIAL': 'N/A'},
+            {'FIXTURE_MXSML_SERIAL': 'abc'},
+            {'FIXTURE_MXSML_SERIAL': 'bad/sn'},
+            {'FIXTURE_MXSML_SERIAL': ''},
+        ]:
+            p = subprocess.run(
+                [str(BINARY), 'gpu-id', '--backend', 'hcr'],
+                env={**base, 'LD_LIBRARY_PATH': str(mdir), **extra},
+                text=True,
+                capture_output=True,
+            )
+            self.assertEqual(p.returncode, 0, f'{extra}: {p.stderr}')
+            rows = parse_format_b(p.stdout)
+            self.assertEqual([r['license_id'] for r in rows], expected)
+
+    def test_maca_fails_closed_on_mxsml_error_or_unmatched_bdf(self):
+        mdir = self._build_maca_fixture_dir('maca-fail')
+        base = {k: v for k, v in os.environ.items() if not k.startswith('FIXTURE_')}
+        for extra in [
+            {'FIXTURE_MXSML_INIT_ERR': '1'},
+            {'FIXTURE_MXSML_BDF_MISMATCH': '1'},
+            {'FIXTURE_MXSML_SERIAL_ERR': '1', 'FIXTURE_MXSML_EMPTY_UUID': '1'},
+        ]:
+            p = subprocess.run(
+                [str(BINARY), 'gpu-id', '--backend', 'hcr'],
+                env={**base, 'LD_LIBRARY_PATH': str(mdir), **extra},
+                text=True,
+                capture_output=True,
+            )
+            self.assertEqual(p.returncode, 1, extra)
+            self.assertEqual(p.stdout, '')
+            self.assertNotIn('hc-', p.stdout + p.stderr)
+            self.assertNotIn('0000:30:00', p.stdout + p.stderr)
+
+    def test_maca_env_root_discovery_via_maca_path(self):
+        sdk_root = self.root / 'maca-sdk-root'
+        lib_dir = sdk_root / 'lib'
+        lib_dir.mkdir(parents=True, exist_ok=True)
+        mc_lib = lib_dir / 'libmcruntime.so'
+        subprocess.run(
+            ['gcc', '-shared', '-fPIC', '-Wall', '-Wextra', '-Werror',
+             str(FIXTURES / 'maca_fixture.c'), '-o', str(mc_lib)],
+            check=True,
+        )
+        (lib_dir / 'libmxsml.so.2').symlink_to(mc_lib.name)
+        base = {
+            k: v for k, v in os.environ.items()
+            if not k.startswith('FIXTURE_') and k not in ('LD_LIBRARY_PATH', 'MACA_PATH', 'HPCC_PATH')
+        }
+        p = subprocess.run(
+            [str(BINARY), 'gpu-id', '--backend', 'hcr'],
+            env={**base, 'MACA_PATH': str(sdk_root)},
+            text=True,
+            capture_output=True,
+        )
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual([r['license_id'] for r in parse_format_b(p.stdout)], ['AENA2433000771', 'AENA2433000195'])
+
+    def test_maca_pci_diagnostics(self):
+        mdir = self._build_maca_fixture_dir('maca-diag-lib')
+        pci = self.root / 'maca-diag-pci'
+        dev = pci / '0000:1c:00.0'
+        dev.mkdir(parents=True, exist_ok=True)
+        (dev / 'class').write_text('0x038000\n')
+        (dev / 'vendor').write_text('0x9999\n')
+        (dev / 'device').write_text('0x4001\n')
+        mxcd = self.root / 'denied-mxcd'
+        mxcd.write_text('')
+        os.chmod(mxcd, 0o000)
+        try:
+            binary = self.root / 'helper-maca-diag'
+            subprocess.run(
+                ['gcc', '-O2', '-Wall', '-Wextra', '-Werror', '-Wl,--gc-sections',
+                 '-DGPU_ID_PCI_ROOT="' + str(pci) + '"',
+                 '-DGPU_ID_MXCD_DEV="' + str(mxcd) + '"',
+                 str(SRC / 'gpu_id.c'), str(self.zstd_obj), '-ldl', '-lpthread', '-o', str(binary)],
+                check=True,
+            )
+            base = {k: v for k, v in os.environ.items() if not k.startswith('FIXTURE_')}
+            p = subprocess.run(
+                [str(binary), 'gpu-id', '--backend', 'hcr'],
+                env={**base, 'LD_LIBRARY_PATH': str(mdir), 'FIXTURE_COUNT': '0', 'MACA_VISIBLE_DEVICES': ''},
+                text=True,
+                capture_output=True,
+            )
+            self.assertEqual(p.returncode, 1)
+            self.assertEqual(p.stdout, '')
+            self.assertIn('9999:4001', p.stderr)
+            self.assertIn('MACA_VISIBLE_DEVICES', p.stderr)
+            if os.geteuid() != 0:
+                self.assertIn('/dev/mxcd', p.stderr)
+        finally:
+            os.chmod(mxcd, 0o600)
 
 
 if __name__ == '__main__':

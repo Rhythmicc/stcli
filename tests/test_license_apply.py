@@ -306,7 +306,7 @@ class LicenseApplyTests(unittest.TestCase):
             self.assertEqual(p0.returncode, 0, p0.stderr)
             j0 = json.loads(p0.stdout)
             self.assertEqual(j0['schema'], 'solved-tech.licenses.v1')
-            self.assertEqual(j0['tool_version'], '1.4.3')
+            self.assertEqual(j0['tool_version'], '1.4.4')
             self.assertEqual(j0['licenses'], [])
 
             p0_txt = self.run_cli('list', home=home)

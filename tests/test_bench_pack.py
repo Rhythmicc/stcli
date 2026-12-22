@@ -388,7 +388,7 @@ class StcliBenchTests(unittest.TestCase):
         self.assertEqual(proc.stdout.strip(), 'CRYPTO_KAT_OK')
 
     def test_rejects_pubkey_cli_flag_and_version_is_142(self):
-        self.assertEqual(self.run_stcli('--version').stdout.strip(), '1.4.3')
+        self.assertEqual(self.run_stcli('--version').stdout.strip(), '1.4.4')
         p = self.run_stcli('bench', 'pack', '--pubkey', 'x.pem', '-o', 'out.stbench')
         self.assertEqual(p.returncode, 2)
 

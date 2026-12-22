@@ -33,7 +33,7 @@ static Lib library(const char *name) { return dlopen(name, RTLD_NOW | RTLD_LOCAL
  * Keep normal exit/TLS cleanup and output error handling; do not use _Exit. */
 static void close_lib(Lib lib) { (void)lib; }
 #endif
-#define VERSION "1.4.3"
+#define VERSION "1.4.4"
 #include "gpu_id_vendor.h"
 #include "stcli_bench.h"
 #define LIMIT 256
@@ -49,6 +49,23 @@ typedef int (API *GetUuid)(Uuid *, int);
 typedef int (API *NvInit)(void);
 typedef int (API *NvHandle)(const char *, void **);
 typedef int (API *NvSerial)(void *, char *, unsigned);
+/* MetaX System Management Library (MxSML) dynamic ABI matching MxSml.h. */
+typedef struct {
+    uint32_t deviceId;
+    int32_t type;
+    char bdfId[32];
+    uint32_t gpuId;
+    uint32_t nodeId;
+    char uuid[96];
+    int32_t brand;
+    int32_t mode;
+    char deviceName[32];
+} MxSmlDeviceInfo;
+typedef char st_assert_mxsml_device_info_size[(sizeof(MxSmlDeviceInfo) == 184) ? 1 : -1];
+typedef int (API *MxSmlInit)(void);
+typedef unsigned int (API *MxSmlGetDeviceCount)(void);
+typedef int (API *MxSmlGetDeviceInfo)(unsigned int, MxSmlDeviceInfo *);
+typedef int (API *MxSmlGetBoardSerial)(unsigned int, char *, unsigned int *);
 /* Level Zero (Intel) dynamic ABI. Only used on non-Windows hosts; the layout
  * below matches the public oneAPI Level Zero headers. */
 typedef struct { unsigned char id[16]; } ZeUuid;
@@ -125,6 +142,43 @@ static int usable_serial(const char *text) {
     if(!text[0] || !strcmp(text,"0") || !strcmp(text,"N/A") || !strcmp(text,"Unknown")) return 0;
     for(const unsigned char *p=(const unsigned char *)text;*p;p++)
         if(!isalnum(*p) && *p!='-' && *p!='_' && *p!='.' && *p!=':') return 0;
+    return 1;
+}
+static int parse_pci_bdf_flex(const char *bdf, unsigned *domain, unsigned *bus, unsigned *device, unsigned *function) {
+    char tail;
+    if(!bdf || !bdf[0]) return 0;
+    if(sscanf(bdf,"%x:%x:%x.%x%c",domain,bus,device,function,&tail)==4 &&
+       *domain<=65535u && *bus<=255u && *device<=31u && *function<=7u) return 1;
+    if(sscanf(bdf,"%x:%x.%x%c",bus,device,function,&tail)==3 &&
+       *bus<=255u && *device<=31u && *function<=7u) {
+        *domain=0u;
+        return 1;
+    }
+    return 0;
+}
+static int maca_copy_usable_serial(const char *raw, char *out, size_t out_cap) {
+    if(!raw || !out || !out_cap) return 0;
+    const char *start=raw;
+    while(*start && isspace((unsigned char)*start)) start++;
+    size_t len=strlen(start);
+    while(len>0 && isspace((unsigned char)start[len-1])) len--;
+    if(len<4u || len>128u || len>=out_cap) return 0;
+    for(size_t i=0;i<len;i++) {
+        unsigned char c=(unsigned char)start[i];
+        if(!isalnum(c) && c!='-' && c!='_') return 0;
+    }
+    memcpy(out,start,len);
+    out[len]='\0';
+    return 1;
+}
+static int maca_valid_uuid_text(const char *s) {
+    if(!s || !s[0]) return 0;
+    size_t len=strlen(s);
+    if(len>123u) return 0;
+    for(size_t i=0;i<len;i++) {
+        unsigned char c=(unsigned char)s[i];
+        if(!isalnum(c) && c!='_' && c!='.' && c!=':' && c!='/' && c!='-') return 0;
+    }
     return 1;
 }
 static int contains_ci(const char *haystack, const char *needle) {
@@ -268,6 +322,9 @@ static Lib open_backend_library(const LibSpec *spec) {
 #endif
 #ifndef GPU_ID_NVCTL_DEV
 #define GPU_ID_NVCTL_DEV "/dev/nvidiactl"
+#endif
+#ifndef GPU_ID_MXCD_DEV
+#define GPU_ID_MXCD_DEV "/dev/mxcd"
 #endif
 enum { ST_UNTRIED=0, ST_NO_LIB=1, ST_INIT_ERR=2, ST_API_ERR=3, ST_NO_DEV=4, ST_OK=5, ST_SKIPPED=6 };
 typedef struct { int state; int err; } BackendState;
@@ -465,11 +522,24 @@ static void diagnose_linux_environment(const char *requested) {
             musa.count,musa.first_bdf,musa.first_dev);
         problem("musa",msg);
     }
-    if(metax.count && want_backend(requested,"hcr") && bs_hcr.state==ST_NO_LIB) {
-        snprintf(msg,sizeof(msg),
-            "detected %d MetaX GPU(s) on PCI (first: %s, PCI 9999:%04x), but HPCC/HCR runtime library (libhcruntime.so) was not found in default paths or /opt/hpcc.",
-            metax.count,metax.first_bdf,metax.first_dev);
-        problem("hcr",msg);
+    if(metax.count && want_backend(requested,"hcr") && bs_hcr.state!=ST_OK) {
+        if(bs_hcr.state==ST_NO_LIB) {
+            snprintf(msg,sizeof(msg),
+                "detected %d MetaX GPU(s) on PCI (first: %s, PCI 9999:%04x), but MACA/HPCC runtime library (libmcruntime.so / libhcruntime.so) was not found in default paths, /opt/maca, or /opt/hpcc. Load the MACA/HPCC environment or set LD_LIBRARY_PATH=/opt/maca/lib.",
+                metax.count,metax.first_bdf,metax.first_dev);
+            problem("hcr",msg);
+        } else if(bs_hcr.state==ST_NO_DEV || bs_hcr.state==ST_INIT_ERR) {
+            if(bs_hcr.state==ST_NO_DEV) {
+                snprintf(msg,sizeof(msg),
+                    "detected %d MetaX GPU(s) on PCI (first: %s, PCI 9999:%04x), but MACA/HPCC reported no usable GPU (check driver compatibility and device visibility).",
+                    metax.count,metax.first_bdf,metax.first_dev);
+                problem("hcr",msg);
+            }
+            if(access(GPU_ID_MXCD_DEV,R_OK|W_OK)!=0 && (errno==EACCES || errno==EPERM))
+                problem("hcr","/dev/mxcd is not accessible (permission denied); add this user to the video group and re-login.");
+            if(getenv("MACA_VISIBLE_DEVICES")!=NULL)
+                problem("hcr","MACA_VISIBLE_DEVICES is set; verify that an allocated GPU is visible.");
+        }
     }
     int has_discrete=(amd.count || hygon.count || nvidia.count || musa.count || metax.count);
     if(intel.count && want_backend(requested,"intel") && bs_intel.state!=ST_OK && (!strcmp(requested,"intel") || !has_discrete)) {
@@ -491,6 +561,147 @@ static void diagnose_linux_environment(const char *requested) {
 static void set_backend_state(const char *backend, int state, int err) { (void)backend; (void)state; (void)err; }
 enum { ST_UNTRIED=0, ST_NO_LIB=1, ST_INIT_ERR=2, ST_API_ERR=3, ST_NO_DEV=4, ST_OK=5, ST_SKIPPED=6 };
 #endif
+static void enumerate_hcr_maca(Lib lib, int explicit_backend) {
+    Init mc_init=(Init)symbol(lib,"mcInit");
+    Count mc_count=(Count)symbol(lib,"mcGetDeviceCount");
+    Device mc_device=(Device)symbol(lib,"mcDeviceGet");
+    Name mc_name=(Name)symbol(lib,"mcDeviceGetName");
+    Pci mc_pci=(Pci)symbol(lib,"mcDeviceGetPCIBusId");
+    if(!mc_count || !mc_pci) {
+        set_backend_state("hcr",ST_API_ERR,0);
+        problem("hcr","required MACA runtime API unavailable; no identifier guessed.");
+        return;
+    }
+    int n=0, rc=0;
+    if(mc_init) rc=mc_init(0);
+    if(rc || (rc=mc_count(&n))) {
+        char msg[96];
+        snprintf(msg,sizeof(msg),"GPU initialization failed (error %d); check driver and GPU allocation.",rc);
+        set_backend_state("hcr",ST_INIT_ERR,rc);
+        problem("hcr",msg);
+        return;
+    }
+    if(n<0 || n>LIMIT-row_count) {
+        set_backend_state("hcr",ST_INIT_ERR,n);
+        problem("hcr","device count out of bounds (maximum 256).");
+        return;
+    }
+    if(!n) {
+        set_backend_state("hcr",ST_NO_DEV,0);
+        if(explicit_backend) problem("hcr","no visible GPU; check allocation and visibility settings.");
+        return;
+    }
+#ifdef _WIN32
+    static const char *const mxsml_libs[]={"mxsml.dll",NULL};
+    Lib mxsml=first_library(mxsml_libs);
+#else
+    static const char *const mxsml_names[]={"libmxsml.so.2","libmxsml.so",NULL};
+    static const char *const mxsml_envs[]={"MACA_PATH","HPCC_PATH",NULL};
+    static const char *const mxsml_rels[]={"lib","lib64",NULL};
+    static const char *const mxsml_std[]={
+        "/opt/mxdriver/lib","/opt/mxdriver/lib64",
+        "/opt/maca/lib","/opt/maca/lib64",
+        "/usr/local/maca/lib",
+        "/usr/lib/x86_64-linux-gnu","/usr/lib/aarch64-linux-gnu",
+        NULL
+    };
+    static const char *const mxsml_scan[]={"/opt","maca-",NULL};
+    static const LibSpec mxsml_spec={mxsml_names,mxsml_envs,mxsml_rels,mxsml_std,mxsml_scan};
+    Lib mxsml=open_backend_library(&mxsml_spec);
+#endif
+    MxSmlInit mx_init=mxsml?(MxSmlInit)symbol(mxsml,"mxSmlInit"):NULL;
+    MxSmlGetDeviceCount mx_count=mxsml?(MxSmlGetDeviceCount)symbol(mxsml,"mxSmlGetDeviceCount"):NULL;
+    MxSmlGetDeviceInfo mx_info=mxsml?(MxSmlGetDeviceInfo)symbol(mxsml,"mxSmlGetDeviceInfo"):NULL;
+    MxSmlGetBoardSerial mx_serial=mxsml?(MxSmlGetBoardSerial)symbol(mxsml,"mxSmlGetBoardSerial"):NULL;
+    if(!mxsml || !mx_init || !mx_count || !mx_info || !mx_serial) {
+        set_backend_state("hcr",ST_API_ERR,0);
+        problem("hcr","MACA runtime (libmcruntime.so) loaded, but MetaX SML library (libmxsml.so.2 / libmxsml.so) was not found or is missing required APIs; check /opt/mxdriver/lib or LD_LIBRARY_PATH.");
+        if(mxsml) close_lib(mxsml);
+        return;
+    }
+    int sml_rc=mx_init();
+    if(sml_rc!=0) {
+        char msg[128];
+        snprintf(msg,sizeof(msg),"MetaX SML initialization failed (error %d); check /dev/mxcd and mxdriver.",sml_rc);
+        set_backend_state("hcr",ST_API_ERR,sml_rc);
+        problem("hcr",msg);
+        close_lib(mxsml);
+        return;
+    }
+    unsigned int sml_count=mx_count();
+    if(sml_count==0u || sml_count>1024u) {
+        set_backend_state("hcr",ST_API_ERR,(int)sml_count);
+        problem("hcr","MetaX SML reported invalid or zero device count; check /dev/mxcd and mxdriver.");
+        close_lib(mxsml);
+        return;
+    }
+    set_backend_state("hcr",ST_OK,0);
+    for(int ordinal=0;ordinal<n;ordinal++) {
+        int dev=ordinal;
+        if(mc_device && mc_device(&dev,ordinal)) {
+            problem("hcr","cannot access a visible device.");
+            continue;
+        }
+        Row row={0};
+        row.ordinal=ordinal;
+        snprintf(row.backend,sizeof(row.backend),"hcr");
+        if(mc_pci(row.pci,(int)sizeof(row.pci)-1,dev)!=0) {
+            problem("hcr","cannot read a valid PCI Bus ID from MACA runtime; no identifier guessed.");
+            continue;
+        }
+        unsigned want_dom=0,want_bus=0,want_dev=0,want_fn=0;
+        if(!parse_pci_bdf_flex(row.pci,&want_dom,&want_bus,&want_dev,&want_fn)) {
+            problem("hcr","cannot read a valid PCI Bus ID from MACA runtime; no identifier guessed.");
+            continue;
+        }
+        int matched=0;
+        unsigned int matched_idx=0u;
+        MxSmlDeviceInfo matched_info;
+        memset(&matched_info,0,sizeof(matched_info));
+        for(unsigned int idx=0u;idx<sml_count;idx++) {
+            MxSmlDeviceInfo info;
+            memset(&info,0,sizeof(info));
+            if(mx_info(idx,&info)!=0) continue;
+            info.bdfId[sizeof(info.bdfId)-1u]='\0';
+            info.uuid[sizeof(info.uuid)-1u]='\0';
+            info.deviceName[sizeof(info.deviceName)-1u]='\0';
+            unsigned dom=0,bus=0,d=0,fn=0;
+            if(parse_pci_bdf_flex(info.bdfId,&dom,&bus,&d,&fn) &&
+               dom==want_dom && bus==want_bus && d==want_dev && fn==want_fn) {
+                matched=1;
+                matched_idx=idx;
+                matched_info=info;
+                break;
+            }
+        }
+        if(!matched) {
+            problem("hcr","cannot match MACA GPU PCI address in MetaX SML; no identifier guessed.");
+            continue;
+        }
+        if(!mc_name || mc_name(row.name,(int)sizeof(row.name)-1,dev)!=0 || !row.name[0]) {
+            copy_text(row.name,sizeof(row.name),matched_info.deviceName[0]?matched_info.deviceName:"MetaX GPU");
+        }
+        char serial_buf[128]={0};
+        unsigned int serial_sz=(unsigned int)(sizeof(serial_buf)-1u);
+        if(mx_serial(matched_idx,serial_buf,&serial_sz)==0) {
+            serial_buf[sizeof(serial_buf)-1u]='\0';
+            if(maca_copy_usable_serial(serial_buf,row.id,sizeof(row.id))) {
+                strcpy(row.kind,"hardware-serial");
+            }
+        }
+        if(!row.id[0]) {
+            if(maca_valid_uuid_text(matched_info.uuid)) {
+                snprintf(row.id,sizeof(row.id),"maca-%s",matched_info.uuid);
+                strcpy(row.kind,"mxsml-uuid");
+            } else {
+                problem("hcr","cannot read a license-compatible MetaX identifier (board serial and MxSML UUID unavailable/invalid); no value guessed.");
+                continue;
+            }
+        }
+        rows[row_count++]=row;
+    }
+    close_lib(mxsml);
+}
 static void enumerate(const char *backend, int explicit_backend) {
 #ifdef GPU_ID_SYCL
     if(!strcmp(backend,"sycl")) {
@@ -508,7 +719,7 @@ static void enumerate(const char *backend, int explicit_backend) {
     const char *const cuda_libs[]={"nvcuda.dll",NULL};
     const char *const musa_libs[]={"musa.dll",NULL};
     const char *const hip_libs[]={"amdhip64_7.dll","amdhip64_6.dll","amdhip64.dll",NULL};
-    const char *const hcr_libs[]={"hcruntime.dll",NULL};
+    const char *const hcr_libs[]={"mcruntime.dll","hcruntime.dll",NULL};
     const char *const nvml_libs[]={"nvml.dll",NULL};
     Lib lib=first_library(cuda?cuda_libs:musa?musa_libs:hcr?hcr_libs:hip_libs);
 #else
@@ -531,10 +742,10 @@ static void enumerate(const char *backend, int explicit_backend) {
     static const char *const hip_scan[]={"/opt","dtk-","/opt","rocm-",NULL};
     static const LibSpec hip_spec={hip_names,hip_envs,hip_rels,hip_std,hip_scan};
 
-    static const char *const hcr_names[]={"libhcruntime.so",NULL};
-    static const char *const hcr_envs[]={"HPCC_PATH","MACA_PATH",NULL};
-    static const char *const hcr_std[]={"/opt/hpcc/lib","/opt/hpcc/lib64","/opt/maca/lib","/opt/maca/lib64",NULL};
-    static const char *const hcr_scan[]={"/opt","hpcc-","/opt","maca-",NULL};
+    static const char *const hcr_names[]={"libmcruntime.so","libhcruntime.so",NULL};
+    static const char *const hcr_envs[]={"MACA_PATH","HPCC_PATH",NULL};
+    static const char *const hcr_std[]={"/opt/maca/lib","/opt/maca/lib64","/usr/local/maca/lib","/usr/local/maca/lib64","/opt/hpcc/lib","/opt/hpcc/lib64",NULL};
+    static const char *const hcr_scan[]={"/opt","maca-","/usr/local","maca-","/opt","hpcc-",NULL};
     static const LibSpec hcr_spec={hcr_names,hcr_envs,lib_rels,hcr_std,hcr_scan};
 
     static const char *const nvml_names[]={"libnvidia-ml.so.1",NULL};
@@ -545,6 +756,11 @@ static void enumerate(const char *backend, int explicit_backend) {
     if(!lib) {
         set_backend_state(backend,ST_NO_LIB,0);
         if(explicit_backend) problem(backend,"driver library unavailable; install the matching GPU driver/runtime.");
+        return;
+    }
+    if(hcr && symbol(lib,"mcGetDeviceCount") && symbol(lib,"mcDeviceGetPCIBusId")) {
+        enumerate_hcr_maca(lib,explicit_backend);
+        close_lib(lib);
         return;
     }
     Init init=(Init)symbol(lib,cuda?"cuInit":musa?"muInit":hcr?"hcInit":"hipInit");
@@ -894,7 +1110,7 @@ static void usage(void) {
 static void usage_gpu_id(void) {
     int c=st_use_color();
     const char *b=c?"\033[1m":"", *d=c?"\033[2m":"", *r=c?"\033[0m":"";
-    printf("%sUsage:%s stcli gpu-id [--backend auto|cuda|musa|hip|hcr|intel|lisuan]\n\n"
+    printf("%sUsage:%s stcli gpu-id [--backend auto|cuda|musa|hip|hcr|maca|intel|lisuan]\n\n"
            "Collect GPU license IDs on the target host.\n\n"
            "%sOptions%s\n"
            "  --backend NAME   Select driver backend %s(default: auto)%s\n",
@@ -931,7 +1147,8 @@ int main(int argc,char **argv) {
     if(strcmp(backend,"auto") && strcmp(backend,"sycl")) { fputs("This build supports --backend sycl or auto.\n",stderr); return 2; }
     enumerate("sycl",1);
 #else
-    if(strcmp(backend,"auto") && strcmp(backend,"cuda") && strcmp(backend,"musa") && strcmp(backend,"hip") && strcmp(backend,"hcr") && strcmp(backend,"intel") && strcmp(backend,"lisuan")) { fputs("Unknown backend. Use auto, cuda, musa, hip, hcr, intel or lisuan.\n",stderr); return 2; }
+    if(!strcmp(backend,"maca")) backend="hcr";
+    if(strcmp(backend,"auto") && strcmp(backend,"cuda") && strcmp(backend,"musa") && strcmp(backend,"hip") && strcmp(backend,"hcr") && strcmp(backend,"intel") && strcmp(backend,"lisuan")) { fputs("Unknown backend. Use auto, cuda, musa, hip, hcr, maca, intel or lisuan.\n",stderr); return 2; }
     const char *backends[]={"cuda","musa","hip","hcr","intel","lisuan"};
     for(int i=0;i<6;i++) {
         if(strcmp(backend,"auto") && strcmp(backend,backends[i])) continue;

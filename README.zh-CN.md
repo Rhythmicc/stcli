@@ -41,7 +41,7 @@ sha256sum -c SHA256SUMS --ignore-missing
 
 ```sh
 ./stcli gpu-id
-./stcli gpu-id --backend cuda   # 可选显式指定后端：cuda|hip|musa|hcr|intel|lisuan
+./stcli gpu-id --backend cuda   # 可选显式指定后端：cuda|hip|musa|hcr|maca|intel|lisuan
 ```
 
 Slurm 集群示例：
@@ -129,7 +129,7 @@ Linux 版本全部通过 `dlopen` 在运行时动态加载驱动，编译无需�
 | `cuda` | NVIDIA | `libcuda.so.1`、`libnvidia-ml.so.1` | `nvcuda.dll`、`nvml.dll` | `CUDA_HOME`、`CUDA_PATH` |
 | `hip` | AMD ROCm、海光 DTK | `libamdhip64.so`（`.so.4`–`.so.7`） | `amdhip64_7.dll`、`amdhip64_6.dll`、`amdhip64.dll` | `ROCM_PATH`、`HIP_PATH`、`DTK_ROOT` |
 | `musa` | 摩尔线程 | `libmusa.so.1` | `musa.dll` | `MUSA_HOME`、`MUSA_PATH` |
-| `hcr` | 沐曦 HPCC / MACA | `libhcruntime.so` | `hcruntime.dll` | `HPCC_PATH`、`MACA_PATH` |
+| `hcr`（`maca`） | 沐曦 MACA / HPCC | `libmcruntime.so`、`libmxsml.so.2`、`libhcruntime.so` | `mcruntime.dll`、`hcruntime.dll` | `MACA_PATH`、`HPCC_PATH` |
 | `intel` | Intel GPU（Level Zero） | `libze_loader.so.1` | `ze_loader.dll` | `ONEAPI_ROOT` |
 | `lisuan` | 砺算（OpenCL） | `libOpenCL.so.1` | `OpenCL.dll` | — |
 
